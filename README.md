@@ -13,6 +13,7 @@ Unlike application-specific macro recorders, MacroRecorder operates at the keybo
 - Save and restore the current macro, previous macro and all ten registers as JSON files.
 - Display recording, playback and other status information in the macOS menu bar.
 - Customize keyboard shortcuts, storage location and recording size limits.
+- Optionally integrate custom virtual modifiers backed by Lua actions.
 - Validate stored macros and quarantine malformed macro files.
 
 ## Installation
@@ -140,9 +141,66 @@ macroRecorder:setup()
 macroRecorder:LoadState()
 ```
 
+### Custom virtual modifiers (since version 1.1.0)
+
+Hammerspoon configurations sometimes implement additional modifiers by using a normal key (such as F18 or F19) to enter a modal hotkey state. Simply posting those key events during playback may not reproduce the original modal actions.
+
+MacroRecorder can optionally handle such modifiers directly. Configure `customModifiers` before using the recorder. Each entry maps a trigger key name or numeric key code to a resolver function:
+
+```lua
+macroRecorder.customModifiers = {
+    f18 = function(flags, keyCode)
+        return myMode:findBinding(flags, keyCode)
+    end
+}
+```
+
+This example assumes that your own modal module exposes a `findBinding` method. Neither that module nor its binding API is part of MacroRecorder.
+
+The resolver receives the recorded modifier flags (a table such as `{shift = true}`) and the numeric key code of a subsequent key. It should return the function associated with that exact key combination, or `nil` if no action is bound.
+
+For instance, an inline resolver could distinguish F18+E from F18+Shift+E:
+
+```lua
+local function plainAction()
+    hs.alert.show("F18 + E")
+end
+
+local function shiftedAction()
+    hs.alert.show("F18 + Shift + E")
+end
+
+macroRecorder.customModifiers = {
+    f18 = function(flags, keyCode)
+        if keyCode ~= hs.keycodes.map.e
+            or flags.cmd or flags.ctrl or flags.alt then
+            return nil
+        end
+
+        return flags.shift and shiftedAction or plainAction
+    end
+}
+```
+
+In this example, the corresponding live modal hotkeys must already be configured to call the same actions. MacroRecorder does not install those hotkeys itself.
+
+During playback, configured trigger keys update an internal virtual modifier state rather than being posted to macOS. A resolved action is called once on the associated key press; the corresponding key release and key-down auto-repeats while the key is held are not posted. Unbound keys are replayed normally. When multiple virtual modifiers are held, the most recently pressed modifier with a matching binding takes precedence. The internal state is reset for each playback.
+
+The default `customModifiers` table is empty, so no additional configuration is needed for ordinary keyboard macros. Custom modifier keys must not overlap with the recorder's own shortcut keys.
+
+If your modal actions generate further keystrokes, you can optionally enable:
+
+```lua
+macroRecorder.ignoreOwnEvents = true
+```
+
+This setting excludes keyboard events whose reported source process is Hammerspoon itself, helping avoid recording both the original shortcut and its generated keystrokes. It is disabled by default; enabling it can also exclude output from other Hammerspoon automations.
+
+The JSON storage format remains unchanged: virtual modifier presses and releases are stored as ordinary key events. A macro using virtual modifiers depends on the corresponding bindings being available at playback time.
+
 ## Limitations and privacy
 
-- MacroRecorder records keyboard events, not mouse movements, mouse clicks or delays between keystrokes. Playback posts the events in sequence without reproducing their original timing.
+- MacroRecorder records keyboard events, not mouse movements, mouse clicks or delays between keystrokes. Playback posts ordinary events and executes configured virtual-modifier actions in sequence without reproducing their original timing. Actions that launch applications or otherwise change the system state asynchronously may require additional coordination.
 - The recorded events contain key codes and modifier flags rather than literal text. Changing the keyboard layout or active application can therefore change the result of playback.
 - Keys assigned to recorder shortcuts are excluded from recording, regardless of their modifier combination.
 - Playback acts on the current system and application state. Review the intended destination before replaying a macro.
